@@ -1011,7 +1011,7 @@ function MMCompat.doItemAdd(str)
 
     itemName = string.lower(itemName)
 
-    local listTbl = findListByNameOrId(listName)
+    local listTbl = MMCompat.findListByNameOrId(listName)
 
     if not listTbl then
         return
