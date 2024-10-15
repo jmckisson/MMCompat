@@ -957,9 +957,11 @@ function MMCompat.parseCommands(cmds, includeMatchExpansion, reference)
   -- Add code that puts all matches into MMGlobals, if necessary
   local matchStr = ""
   if anyMatchReplacements and includeMatchExpansion then
-      matchStr = [[MMCompat.templateAssignGlobalMatches() MMCompat.disableLocalEcho()]]
+      matchStr = [[MMCompat.templateAssignGlobalMatches()]]
       matchStr = matchStr .. "\n"
   end
+
+  matchStr = matchStr .. "MMCompat.disableLocalEcho()"
 
   return matchStr .. expandedStr .. "\nMMCompat.restoreLocalEcho()"
 end
