@@ -1,7 +1,7 @@
 {
        "package": "MMCompat",
        "title": "MudMaster Script Compatibility",
-       "version": "0.11.0a",
+       "version": "0.12.0a",
        "author": "Kymbahl",
        "icon": "",
        "dependencies": "",
