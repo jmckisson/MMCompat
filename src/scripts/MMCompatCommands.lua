@@ -336,7 +336,8 @@ NOTE:  Make sure you put double quotes around string variables within if
        conditions.
 ]],
     pattern = [[^/if (.*)$]],
-    func = [[MMCompat.doIf(matches[2])]]
+    func = [[MMCompat.doIf(matches[2])]],
+    convert = function(tbl) return MMCompat.convertIf(tbl) end
 })
 function MMCompat.doIf(strText)
     local foundCondition = false
@@ -346,45 +347,185 @@ function MMCompat.doIf(strText)
     local foundElse = false
     local elseStmt = ""
 
+    MMCompat.debug(string.format("doIf:: '%s'", strText))
+
     foundCondition, stmt, strText = MMCompat.findStatement(strText)
     foundThen, thenStmt, strText = MMCompat.findStatement(strText)
     foundElse, elseStmt, strText = MMCompat.findStatement(strText)
 
-    local parsedCondition = "return " .. MMCompat.replaceVariables(stmt, false)
-
-    local procStr = MMCompat.replaceProcedureCalls(parsedCondition)
-
     if MMCompat.isDebug then
         if foundCondition then
-            MMCompat.echo("ifCondition: " ..stmt)
+            MMCompat.echo("doIf:: ifCondition: " ..stmt)
         end
 
         if foundThen then
-            MMCompat.echo("thenCondition: " ..thenStmt)
+            MMCompat.echo("doIf:: thenCondition: " ..thenStmt)
         end
 
         if foundElse then
-            MMCompat.echo("elseCondition: " ..elseStmt)
+            MMCompat.echo("doIf:: elseCondition: " ..elseStmt)
         end
-
-        MMCompat.echo(procStr)
     end
 
+    --local parsedCondition = "return " .. MMCompat.replaceVariables(stmt, false)
+    local parsedCondition = "return " .. MMCompat.referenceVariables(stmt, MMGlobals)
+
+    local procStr = MMCompat.replaceProcedureCalls(parsedCondition)
+    MMCompat.debug("doIf:: procStr: '"..procStr.."'")
+
+    local procStrOrig = procStr
+
+    -- Pattern to find the left-hand side of the assignment where it's a variable reference with quotes
+    -- This pattern matches a string that starts with double quotes, followed by a $ and variable, and ends with double quotes
+    procStr = procStr:gsub('"(%$%w+)"%s*=%s*', '[[%1]] = ')
+
+    -- Pattern to find the right-hand side of the assignment where it is a quoted string
+    -- This pattern matches a double-quoted string on the right-hand side of the equals sign
+    procStr = procStr:gsub('=%s*"([^"]+)"', '= [[%1]]')
+
+    -- replace ~= with ~=
+    procStr = procStr:gsub("!=", "~=")
+
+    -- and = with ==
+    procStr = procStr:gsub("([^=~<>])=([^=])", "%1==%2")
+
+    -- Step 1: Replace '&&' with 'and'
+    procStr = procStr:gsub("&&", "and")
+
+    -- Step 2: Replace '||' with 'or'
+    procStr = procStr:gsub("%|%|", "or")
+
+    -- Escape double quotes that are not already escaped
+    --procStr = procStr:gsub('([^\\])"', '%1\\"')
+
+    MMCompat.debug("final ifCondition:")
+    MMCompat.debug(procStr)
+
     local result = MMCompat.executeString(procStr)
+    MMCompat.debug(string.format("doIf:: if '%s' result '%s'",
+        procStr, tostring(result)))
 
     MMCompat.disableLocalEcho()
 
+    if result == "<MMCompatError>" then
+        printDebug("Failed to load function from string: '" .. procStr.."'", true)
+        MMCompat.error("Failed to load function from string: '" .. procStr.."'")
+        MMCompat.error("Attempted String: '"..procStrOrig.."'")
+        MMCompat.error("ifCondition: '"..stmt.."'")
+    end
+
+    local ranAnyIfResult = false
+
     if result then
         if foundThen then
+            MMCompat.debug("doIf:: running thenStmt: '"..thenStmt.."'")
             expandAlias(thenStmt)
+            ranAnyIfResult = true
         end
-    else
-        if foundElse then
-            expandAlias(elseStmt)
+    else       
+        if foundElse and elseStmt ~= "" then
+            if string.sub(elseStmt,1,1) == ';' then
+                -- no else statement, the remainder is another statement
+                elseStmt = string.sub(elseStmt, 1, string.len(elseStmt))
+            else
+                MMCompat.debug("doIf:: running elseStmt: '"..elseStmt.."'")
+                ranAnyIfResult = true
+            end
+            
+            if elseStmt and elseStmt ~= "" then
+
+                expandAlias(elseStmt)
+            end
         end
     end
 
     MMCompat.restoreLocalEcho()
+
+    if not ranAnyIfResult then
+        MMCompat.debug(string.format("doIf:: did not run any then/else statements for '%s'",
+            stmt))
+    end
+end
+
+function MMCompat.convertIf(scriptTbl)
+    local foundCondition, condition = scriptTbl:findStatement()
+
+    if not foundCondition then
+        MMCompat.error("Could not find if condition")
+        return false, false
+    end
+
+    local foundThen, thenStatement = scriptTbl:findStatement()
+
+    if not foundThen then
+        MMCompat.error("Could not find then statement")
+        return false, false
+    end
+
+    local foundElse = false
+    local elseStatement = ""
+    --if scriptTbl:getCurrentChar() == "{" then
+        foundElse, elseStatement = scriptTbl:findStatement()
+    --end
+
+    -- Replace @Procedure calls with MMCompat.proc equivalents
+    scriptTbl:debug(string.format("condition: '%s'", condition))
+
+    -- disabling this because it will not properly handle conditions like
+    -- $0 = 1
+    --local conditionScript = MMScript:new(condition, 0)
+    --condition = conditionScript:convertMMToLua()
+
+    condition = scriptTbl:replaceExpression(condition)
+
+    scriptTbl:debug(string.format("after convert: '%s'", condition))
+
+    condition = condition:gsub("&&", "and")
+    condition = condition:gsub("%|%|", "or")
+    --condition = condition:gsub("=", "==")
+    condition = condition:gsub("!=", "~=")
+    condition = condition:gsub("([^=~<>])=([^=])", "%1==%2")
+
+    scriptTbl:debug(string.format("thenStmt: '%s'", thenStatement))
+    -- Replace procedures in the then and else statements
+
+    local thenScript = scriptTbl:new("thenStmt", thenStatement, 1)
+    local thenTbl = {}
+    thenStatement, thenTbl = thenScript:convertMMToLua()
+
+    if MMCompat.isDebug then
+        scriptTbl:debug(string.format("thenStatement: (tab %d)\n", thenScript.indentLvl))
+        echo(thenStatement)
+    end
+
+    local elseTbl = {}
+    if foundElse and elseStatement ~= "" and elseStatement ~= "\n" then
+        scriptTbl:debug(string.format("elseStmt: '%s'", elseStatement))
+
+        local elseScript = scriptTbl:new("elseStmt", elseStatement, 1)
+
+        elseStatement, elseTbl = elseScript:convertMMToLua()
+    else
+        foundElse = false
+    end
+
+    -- Add the Lua if-else block to the Lua code table
+    scriptTbl:insertLua("if " .. condition .. " then")
+    for k, v in pairs(thenTbl) do
+        scriptTbl:insertLua(v)
+    end
+    --scriptTbl:insertLua(thenStatement)
+    if foundElse then
+        scriptTbl:insertLua("else")
+        for k, v in pairs(elseTbl) do
+            scriptTbl:insertLua(v)
+        end
+        --scriptTbl:insertLua(elseStatement)
+    end
+    scriptTbl:insertLua("end")
+
+    -- true for handled, false for no indent
+    return true, false
 end
 
 
@@ -413,7 +554,8 @@ Since there was no variable name specified to store the Loop number it is
 stored in "$LoopCount".
 ]],
     pattern = [[^/loop (.*)$]],
-    func = [[MMCompat.doLoop(matches[2])]]
+    func = [[MMCompat.doLoop(matches[2])]],
+    convert = function(tbl) return MMCompat.convertLoop(tbl) end
 })
 function MMCompat.doLoop(strText)
     local foundBounds = false
@@ -453,9 +595,9 @@ function MMCompat.doLoop(strText)
 
     local procStr = MMCompat.replaceProcedureCalls(refStr)
 
-    if anyMatch then
+    --if anyMatch then
         loopBounds = procStr
-    end
+    --end
 
     local loopArgs = {}
     for token in string.gmatch(loopBounds, "[^,]+") do
@@ -477,7 +619,6 @@ function MMCompat.doLoop(strText)
     local loopStart = tonumber(loopArgs[1])
     local loopStop = tonumber(loopArgs[2])
     if not loopStart or not loopStop then
-
         MMCompat.error("Could not parse loop bounds from '"..loopBounds.."'")
         return
     end
@@ -488,9 +629,6 @@ function MMCompat.doLoop(strText)
 
     for lv = loopStart, loopStop, loopStep do
         MMGlobals[loopVar] = lv
-        if MMCompat.isDebug then
-            display(MMGlobals)
-        end
 
         MMCompat.debug("iteration "..lv.." cmds: " .. cmdsStmt)
 
@@ -498,7 +636,49 @@ function MMCompat.doLoop(strText)
     end
 
     MMCompat.restoreLocalEcho()
+end
 
+function MMCompat.convertLoop(scriptTbl)
+    local foundBounds, boundsStatement = scriptTbl:findStatement()
+
+    if not foundBounds then
+        MMCompat.error("Could not find loop bounds")
+        return false, false
+    end
+
+    local foundCmds, cmdsStatement = scriptTbl:findStatement()
+
+    if not foundCmds then
+        MMCompat.error("Could not find loop commands")
+        return false, false
+    end
+
+    -- Parse bounds: start,end[,varname]
+    local parts = {}
+    for token in string.gmatch(boundsStatement, "[^,]+") do
+        table.insert(parts, token:match("^%s*(.-)%s*$"))
+    end
+
+    local startExpr = scriptTbl:replaceExpression(parts[1] or "1")
+    local stopExpr  = scriptTbl:replaceExpression(parts[2] or "1")
+    local loopVar   = parts[3] and parts[3]:match("^%s*(.-)%s*$") or ""
+    loopVar = (loopVar ~= "") and loopVar or "LoopCount"
+
+    local bodyScript = scriptTbl:new("loopBody", cmdsStatement, 1)
+    local _, bodyTbl = bodyScript:convertMMToLua()
+
+    scriptTbl:insertLua("do")
+    scriptTbl:insertLua(string.format("local _lStart, _lStop = %s, %s", startExpr, stopExpr))
+    scriptTbl:insertLua("local _lStep = (_lStart <= _lStop) and 1 or -1")
+    scriptTbl:insertLua(string.format("for _lv = _lStart, _lStop, _lStep do"))
+    scriptTbl:insertLua(string.format("MMGlobals['%s'] = _lv", loopVar))
+    for _, v in pairs(bodyTbl) do
+        scriptTbl:insertLua(v)
+    end
+    scriptTbl:insertLua("end")
+    scriptTbl:insertLua("end")
+
+    return true, false
 end
 
 
@@ -521,7 +701,8 @@ to create a condition that uses variables. Somewhere in the commands portion
 you would set a variable causing the loop to fail.
 ]],
     pattern = [[^/while (.*)$]],
-    func = [[MMCompat.doWhile(matches[2])]]
+    func = [[MMCompat.doWhile(matches[2])]],
+    convert = function(tbl) return MMCompat.convertWhile(tbl) end
 })
 function MMCompat.doWhile(strText)
     local foundCondition = false
@@ -571,6 +752,45 @@ function MMCompat.doWhile(strText)
     end
 
     MMCompat.restoreLocalEcho()
+end
+
+function MMCompat.convertWhile(scriptTbl)
+    local foundCondition, condition = scriptTbl:findStatement()
+
+    if not foundCondition then
+        MMCompat.error("Could not find while condition")
+        return false, false
+    end
+
+    local foundCmds, cmdsStatement = scriptTbl:findStatement()
+
+    if not foundCmds then
+        MMCompat.error("Could not find while commands")
+        return false, false
+    end
+
+    condition = scriptTbl:replaceExpression(condition)
+
+    condition = condition:gsub("&&", "and")
+    condition = condition:gsub("%|%|", "or")
+    condition = condition:gsub("!=", "~=")
+    condition = condition:gsub("([^=~<>])=([^=])", "%1==%2")
+
+    local bodyScript = scriptTbl:new("whileBody", cmdsStatement, 1)
+    local _, bodyTbl = bodyScript:convertMMToLua()
+
+    scriptTbl:insertLua("do")
+    scriptTbl:insertLua("local _whileCount = 0")
+    scriptTbl:insertLua("while " .. condition .. " do")
+    scriptTbl:insertLua("_whileCount = _whileCount + 1")
+    scriptTbl:insertLua("if _whileCount > MMCompat.maxWhileLoop then break end")
+    for _, v in pairs(bodyTbl) do
+        scriptTbl:insertLua(v)
+    end
+    scriptTbl:insertLua("end")
+    scriptTbl:insertLua("end")
+
+    return true, false
 end
 
 
@@ -645,20 +865,26 @@ function MMCompat.doMath(str)
         return
     end
 
-    local mathResult = MMCompat.procMath(expStr)
+    MMCompat.debug(string.format("doMath: mathVar: '%s' mathExp: '%s'",
+        varName, expStr))
 
     local varTbl = {
         name = varName,
         group = ""
     }
 
-    MMGlobals[varName] = mathResult
-
     local varIdx = MMCompat.findVariableTableIdx(varTbl)
     if not varIdx then
         table.insert(MMCompat.save.variables, varTbl)
         MMCompat.saveData()
     end
+
+    local mathResult = MMCompat.procMath(expStr)
+
+    MMCompat.debug(string.format("doMath: setting %s to %s",
+        varName, tostring(mathResult)))
+
+    MMGlobals[varName] = mathResult
 
 end
 
@@ -673,10 +899,11 @@ mud.
     * {text} Text to display.
 ]],
     pattern = [[^/showme (.*)$]],
-    func = [[MMCompat.doShowme(matches[2])]]
+    func = [[MMCompat.doShowme(matches[2])]],
+    convert = function(tbl) return MMCompat.convertShowme(tbl) end
 })
 function MMCompat.doShowme(str)
-    MMCompat.debug("doShowme")
+    MMCompat.debug("doShowme: '"..str.."'")
     local strText = str
     local foundText = false
     local text = ""
@@ -689,13 +916,16 @@ function MMCompat.doShowme(str)
             return
         end
 
+        MMCompat.debug("parsed showme: '"..text.."'")
+
     else
         text = strText
+        MMCompat.debug("entire showme: '"..text.."'")
     end
 
     local varStr = MMCompat.referenceVariables(text, MMGlobals)
 
-    MMCompat.debug("varStr: ".. varStr)
+    MMCompat.debug("doShowme varStr: ".. varStr)
 
     local procStr = MMCompat.replaceProcedureCalls(varStr)
 
@@ -703,6 +933,27 @@ function MMCompat.doShowme(str)
 
     feedTriggers(procStr.."\n")
     echo("")
+end
+
+function MMCompat.convertShowme(scriptTbl)
+    scriptTbl:debug("convertShowme::")
+
+    scriptTbl:skipWhitespace()
+    local foundArgs, args = scriptTbl:findStatement()
+
+    if not foundArgs then
+        MMCompat.error("Could not find showme args")
+        return false, false
+    end
+
+    scriptTbl:debug(string.format("arg: '%s'", args))
+
+    args = scriptTbl:replaceProcedureCalls(args)
+
+    scriptTbl:insertLua(string.format("feedTriggers(%s)", args))
+    scriptTbl:insertLua([[echo("\n")]])
+
+    return true, false
 end
 
 
@@ -739,7 +990,6 @@ function MMCompat.doListAdd(str)
     local groupName = ""
 
     foundGroup, groupName, strText = MMCompat.findStatement(strText)
-
 
     local listTbl = {
         name = listName,
@@ -814,7 +1064,7 @@ function MMCompat.doListCopy(str)
         end
     end
 
-    local listTbl = findListByNameOrId(listFromName)
+    local listTbl = MMCompat.findListByNameOrId(listFromName)
  
     if not listTbl then
         return
@@ -864,7 +1114,7 @@ function MMCompat.doClearList(str)
         return
     end
 
-    local listTbl = findListByNameOrId(listName)
+    local listTbl = MMCompat.findListByNameOrId(listName)
     if not listTbl then
         return
     end
@@ -899,12 +1149,11 @@ function MMCompat.doListDelete(str)
         return
     end
 
-    local listTbl = findListByNameOrId(listName)
-    if not listName then
+    local listTbl, tblIdx = MMCompat.findListByNameOrId(listName)
+    if not listTbl then
         return
     end
 
-    local tblIdx = MMCompat.findListTableIdx(listTbl)
     if tblIdx then
         table.remove(MMCompat.save.lists, tblIdx)
         MMCompat.push_undo(listTbl, "list")
@@ -961,7 +1210,7 @@ function MMCompat.doListItems(str)
         return
     end
 
-    local listTbl = findListByNameOrId(listName)
+    local listTbl = MMCompat.findListByNameOrId(listName)
     if not listTbl then
         return
     end
@@ -1066,7 +1315,7 @@ function MMCompat.doItemDelete(str)
     listName = string.lower(listName)
 
     -- find the list
-    local listTbl = findListByNameOrId(listName)
+    local listTbl = MMCompat.findListByNameOrId(listName)
 
     if not listTbl then
         return
@@ -1163,24 +1412,20 @@ function MMCompat.makeAction(strText)
     local foundGroup = false
     local group = ""
 
-    MMCompat.debug("Looking for group in '"..strText.."'")
-
     foundGroup, group, strText = MMCompat.findStatement(strText)
 
     local pattern = MMCompat.parseCaptures(ptrn)
-    local commands = MMCompat.parseCommands(cmdsStmt, true, false)
+    local commands = MMCompat.parseCommands(cmdsStmt, true)
 
     if MMCompat.isDebug then
       local tbl = {
-        tFoundGroup = foundGroup,
         tGroup = group,
         tPattern = ptrn,
         tParsedPattern = pattern,
         tCmds = cmdsStmt,
-        tItemType = "trigger",
         tCommands = commands
       }
-
+      echo("\n")
       display(tbl)
     end
 
@@ -1198,13 +1443,11 @@ function MMCompat.makeAction(strText)
     commands = "MMCompat.actionMatch = matches[1]".."\n"..commands
 
     if MMCompat.isDebug then
-      MMCompat.debug("commands:")
+      MMCompat.debug("commands:\n")
       display(commands)
     end
 
     local trigId = permRegexTrigger(ptrn, treeGroup, {pattern}, commands)
-
-    MMCompat.debug("trigId: " .. trigId)
 
     local actionTbl = {
         pattern = ptrn,
@@ -1370,22 +1613,17 @@ function MMCompat.doUnAction(str)
         return
     end
 
-    local actionTbl = MMCompat.findActionByNameOrId(ptrn)
+    if exists(ptrn, "trigger") ~= 0 then
+        disableTrigger(ptrn)
+    end
+
+    local actionTbl, idx = MMCompat.findActionByNameOrId(ptrn)
 
     if not actionTbl then
-        MMCompat.warning("Unable to find action")
         return
     end
 
-    disableTrigger(actionTbl.pattern)
-
-    local actionIdx = MMCompat.findActionTableIdx(actionTbl)
-    if not actionIdx then
-        MMCompat.warning("Unable to find action")
-        return
-    end
-
-    table.remove(MMCompat.save.actions, actionIdx)
+    table.remove(MMCompat.save.actions, idx)
     MMCompat.saveData()
 end
 
@@ -1699,7 +1937,8 @@ shortcut. In this case the alias is used to quickly set a targeting variable.
 Typing "targ Vecna" would set a variable called "Target" to "Vecna"
 ]],
     pattern = [[^/alias\s*(.*)$]],
-    func = [[MMCompat.makeAlias(matches[2])]]
+    func = [[MMCompat.makeAlias(matches[2])]],
+    convert = function(tbl) return MMCompat.convertAlias(tbl) end
 })
 function MMCompat.makeAlias(str)
 
@@ -1735,7 +1974,7 @@ function MMCompat.makeAlias(str)
     foundGroup, aliasGroup, strText = MMCompat.findStatement(strText)
 
     local pattern = "^"..MMCompat.parseCaptures(aliasPattern)
-    local commands = MMCompat.parseCommands(aliasCommands, true, false)
+    local commands = MMCompat.parseCommands(aliasCommands, true)
 
     if MMCompat.isDebug then
       local tbl = {
@@ -1746,10 +1985,8 @@ function MMCompat.makeAlias(str)
         tItemType = "alias"
       }
 
-      MMCompat.debug("makeAlias after parse")
+      MMCompat.debug("makeAlias after parse\n")
       display(tbl)
-      echo("\n")
-      display(MMGlobals)
     end
 
     if exists(aliasPattern, "alias") ~= 0 then
@@ -1778,6 +2015,112 @@ function MMCompat.makeAlias(str)
         table.insert(MMCompat.save.aliases, aliasTbl)
         MMCompat.saveData()
     end
+end
+
+function MMCompat.convertAlias(scriptTbl)
+    MMCompat.debug("convertAlias::")
+
+    scriptTbl:printScriptTableAtIndex()
+
+    --scriptTbl:skipWhitespace()
+    local foundPattern, aliasPtrn = scriptTbl:findStatement()
+
+    if not foundPattern then
+        MMCompat.error("convertAlias: Could not find alias pattern")
+        return false, false
+    end
+
+    local aliasName = aliasPtrn:match("%w+")
+
+    MMCompat.debug("makeAlias: name: '"..aliasName.."', ptrn: '"..aliasPtrn.."'")
+
+    local foundCmds, aliasCmds = scriptTbl:findStatement()
+
+    if not foundCmds then
+        MMCompat.error("convertAlias: Could not find alias commands")
+        return false, false
+    end
+
+    MMCompat.debug("makeAlias: commands: '"..aliasCmds.."'")
+
+    local foundGroup = false
+    local aliasGroup = ""
+    scriptTbl:skipWhitespace()
+    --if scriptTbl:getCurrentChar() == "{" then
+        foundGroup, aliasGroup = scriptTbl:findStatement()
+    --end
+
+    MMCompat.debug("aliasGroup: '"..aliasGroup.."'")
+
+    -- Replace MudMaster @Procedure calls with MMCompat.proc equivalents, no quotes needed
+    --aliasCmds = MMCompat.replaceProcedures(aliasCmds)
+
+    local pattern = "^"..MMCompat.parseCaptures(aliasPtrn)
+
+    local aliasTbl = {
+        pattern = pattern,
+        cmd = aliasCmds,
+        enabled = true,
+        group = aliasGroup
+    }
+
+    -- at this point the internal pointer has hopefully found the entire statement for this alias
+    MMCompat.debug("alias read, remaining:")
+    scriptTbl:printScriptTableAtIndex()
+
+    local aliasCode = scriptTbl:new("alias", aliasCmds, 0)
+
+    local aliasLuaCode = aliasCode:convertMMToLua()
+    MMCompat.debug("aliasLuaCode: "..aliasLuaCode)
+
+    if MMCompat.isDebug then
+        MMCompat.debug("aliasTbl:\n")
+        display(aliasTbl)
+    end
+
+    if exists(aliasName, "alias") ~= 0 then
+        MMCompat.warning("Alias with the name '<green>" .. aliasPtrn .. "<white>' already exists")
+        return
+    end
+
+    MMCompat.initTopLevelGroup("MMAliases", "alias")
+
+    -- Create group 'group' under group 'parentGroup', if group exists
+    local treeGroup = MMCompat.createParentGroup(aliasGroup, "alias", "MMAliases")
+
+    local aliasCodeTbl = {}
+    table.insert(aliasCodeTbl, "MMCompat.templateAssignGlobalMatches()")
+    table.insert(aliasCodeTbl, scriptTbl:getProcReplacementCode())
+    table.insert(aliasCodeTbl, aliasLuaCode)
+
+    local codeConcat = table.concat(aliasCodeTbl, "\n")
+
+    MMCompat.debug(string.format("permAlias('%s', '%s', '%s', '%s')",
+        aliasName, treeGroup, pattern, codeConcat))
+    permAlias(aliasName, treeGroup, pattern, codeConcat)
+
+    local tblIdx = MMCompat.findAliasTableIdx(aliasTbl)
+    if not tblIdx then
+        table.insert(MMCompat.save.aliases, aliasTbl)
+        MMCompat.saveData()
+    end
+    
+    -- the making of an alias creates an alias in mudlet so we dont need to add it to the luaCode table
+    --scriptTbl:insertLua(aliasLuaCode)
+
+    -- 
+    return true, false
+
+    --[[
+    -- Add the Lua if-else block to the Lua code table
+    table.insert(MMCompat.luaCode, "if " .. condition .. " then")
+    table.insert(MMCompat.luaCode, "    " .. thenStatement)
+    if elseStatement then
+        table.insert(MMCompat.luaCode, "else")
+        table.insert(MMCompat.luaCode, "    " .. elseStatement)
+    end
+    table.insert(MMCompat.luaCode, "end")
+    ]]
 end
 
 
@@ -2010,22 +2353,16 @@ function MMCompat.makeEvent(str)
 
     foundGroup, eventGroup, strText = MMCompat.findStatement(strText)
 
-    local commands = MMCompat.parseCommands(eventActions, false, false)
+    local commands = MMCompat.parseCommands(eventActions, false)
 
-    local itemType = "timer"
-    local itemParent = "MMEvents"
-    if eventGroup ~= "" then
-        itemParent = eventGroup
-    end
-
-    if exists(eventName, itemType) ~= 0 then
+    if exists(eventName, "timer") ~= 0 then
       MMCompat.echo("Event with the name '" .. eventName .. "' already exists")
       return
     end
 
     MMCompat.initTopLevelGroup("MMEvents", "timer")
 
-    local treeGroup = MMCompat.createParentGroup(eventGroup, itemType, itemParent)
+    local treeGroup = MMCompat.createParentGroup(eventGroup, "timer", "MMEvents")
 
     permTimer(eventName, treeGroup, eventFreq, commands)
 
@@ -2316,7 +2653,7 @@ function MMCompat.doUnEvent(str)
 
         -- Note this is much the same code as in makeEvent, consider a
         -- refactor for consolidation
-        local commands = MMCompat.parseCommands(eventTbl.cmd, false, false)
+        local commands = MMCompat.parseCommands(eventTbl.cmd, false)
 
         local itemType = "timer"
         local itemParent = "MMEvents"
@@ -2341,7 +2678,7 @@ function MMCompat.doUnEvent(str)
 end
 
 
-MMCompat.add_command('variable', {
+MMCompat.add_command({'var','variable'}, {
     help = [[
 Format: /variable {variable name} {value} {group name}
 
@@ -2368,7 +2705,8 @@ names. If you do your version of the variable will be found before the system
 variable. For a list of system variables see the User Guide.
 ]],
     pattern = [[^/var(?:iable)?\s*(.*)$]],
-    func = [[MMCompat.makeVariable(matches[2])]]
+    func = [[MMCompat.makeVariable(matches[2])]],
+    convert = function(tbl) return MMCompat.convertVariable(tbl) end
 })
 function MMCompat.makeVariable(strText)
 
@@ -2382,13 +2720,6 @@ function MMCompat.makeVariable(strText)
     local foundVar = false
     local varName = ""
 
-    MMCompat.debug("makeVariable2 finding VAR, strText:")
-    if MMCompat.isDebug then
-        display(strText)
-        echo("\n")
-        display(MMGlobals)
-        echo("\n")
-    end
     foundVar, varName, strText = MMCompat.findStatement(strText)
 
     if not foundVar then
@@ -2401,13 +2732,6 @@ function MMCompat.makeVariable(strText)
     local foundVal = false
     local varValue = ""
 
-    MMCompat.debug("makeVariable2 finding VAL, strText:")
-    if MMCompat.isDebug then
-      display(strText)
-      echo("\n")
-      display(MMGlobals)
-      echo("\n")
-    end
     foundVal, varValue, strText = MMCompat.findStatement(strText)
 
     if not foundVal then
@@ -2420,13 +2744,6 @@ function MMCompat.makeVariable(strText)
     local foundGroup = false
     local varGroup = ""
 
-    if MMCompat.isDebug then
-      if strText ~= "" then
-        MMCompat.debug("makeVariable2 finding GROUP, strText:")
-        display(strText)
-        echo("\n")
-      end
-    end
     foundGroup, varGroup, strText = MMCompat.findStatement(strText)
 
     if not foundGroup then
@@ -2434,7 +2751,6 @@ function MMCompat.makeVariable(strText)
     end
 
     if MMCompat.isDebug then
-      display(strText)
       echo(string.format("\nname: %s, value: %s, group: %s\n", varName, varValue, varGroup))
     end
 
@@ -2447,13 +2763,33 @@ function MMCompat.makeVariable(strText)
         group = varGroup
     }
 
-    MMGlobals[varName]= procStr
+    MMGlobals[varName] = procStr
 
     local varIdx = MMCompat.findVariableTableIdx(varTbl)
     if not varIdx then
+        --MMCompat.save.variabes = MMCompat.save.variables or {}
         table.insert(MMCompat.save.variables, varTbl)
         MMCompat.saveData()
     end
+end
+
+function MMCompat.convertVariable(scriptTbl)
+    MMCompat.debug("convertVariable::")
+    scriptTbl:skipWhitespace()
+
+    local foundVar, varName = scriptTbl:findStatement()
+
+    MMCompat.debug("convertVariable:: varName: " .. varName)
+
+    local foundVal, varVal = scriptTbl:findStatement()
+
+    MMCompat.debug("convertVariable:: varVal: " .. varVal)
+
+    varVal = scriptTbl:replaceProcedureCalls(varVal)
+
+    scriptTbl:insertLua("MMGlobals['"..varName.."'] = "..varVal)
+
+    return true, false
 end
 
 
@@ -2481,8 +2817,6 @@ function MMCompat.doUnVariable(str)
     if MMCompat.isDebug then
         display(strText)
         echo("\n")
-        display(MMGlobals)
-        echo("\n")
     end
     foundVar, varName, strText = MMCompat.findStatement(strText)
 
@@ -2491,35 +2825,15 @@ function MMCompat.doUnVariable(str)
       return
     end
 
-    local varTbl = nil
-    local varNum = tonumber(varName)
-    varName = string.lower(varName)
-    if varNum then
-        for k, v in pairs(MMCompat.save.variables) do
-            if tonumber(k) == varNum then
-                varTbl = v
-                break
-            end
-        end
-    else
-        for k, v in pairs(MMCompat.save.variables) do
-            if string.lower(v.name) == varName then
-                varTbl = v
-                break
-            end
-        end
-    end
+    local varTbl, idx = MMCompat.findVariableByNameOrId(varName)
 
     if not varTbl then
-        MMCompat.warning("Could not find variable")
+        MMGlobals[varName] = nil
         return
     end
 
-    MMGlobals[varName] = nil
-
-    local varIdx = MMCompat.findVariableTableIdx(varTbl)
-    if varIdx then
-        table.remove(MMCompat.save.variables, varIdx)
+    if idx then
+        table.remove(MMCompat.save.variables, idx)
         MMCompat.push_undo(varTbl, "var")
         MMCompat.saveData()
     end
@@ -2535,7 +2849,8 @@ Empty creates a variable with an empty string (a string with no data in it).
    * {variable name} The name of the variable to create or set to empty.
 ]],
     pattern = [[^/empty (.*)$]],
-    func = [[MMCompat.doEmpty(matches[2])]]
+    func = [[MMCompat.doEmpty(matches[2])]],
+    convert = function(tbl) return MMCompat.convertEmpty(tbl) end
 })
 function MMCompat.doEmpty(str)
     local foundVar = false
@@ -2556,37 +2871,37 @@ function MMCompat.doEmpty(str)
       return
     end
 
-    local varTbl = nil
-    local varNum = tonumber(varName)
-    varName = string.lower(varName)
-    if varNum then
-        for k, v in pairs(MMCompat.save.variables) do
-            if tonumber(k) == varNum then
-                varTbl = v
-                break
-            end
-        end
-    else
-        for k, v in pairs(MMCompat.save.variables) do
-            if string.lower(v.name) == varName then
-                varTbl = v
-                break
-            end
-        end
-    end
+    local varTbl, idx = MMCompat.findVariableByNameOrId(varName)
 
     if not varTbl then
-        MMCompat.warning("Could not find variable")
         return
     end
 
     MMGlobals[varName] = ""
 
-    local varIdx = MMCompat.findVariableTableIdx(varTbl)
-    if not varIdx then
+    if not idx then
         table.insert(MMCompat.save.variables, varTbl)
         MMCompat.saveData()
     end
+end
+
+function MMCompat.convertEmpty(scriptTbl)
+    MMCompat.debug("convertEmpty::")
+
+    scriptTbl:skipWhitespace()
+    local foundVariable, varName = scriptTbl:findStatement()
+
+    if not foundVariable then
+        MMCompat.error("Could not find variable name")
+        return false, false
+    end
+
+    -- replaceExpression gives bare MMGlobals['name'] (lvalue) rather than a quoted string
+    varName = scriptTbl:replaceExpression("$"..varName)
+
+    MMCompat.debug("convertEmpty varName: " .. varName)
+
+    scriptTbl:insertLua(varName .. " = \"\"")
 end
 
 
@@ -2712,6 +3027,13 @@ function MMCompat.makeArray(str)
         data = {}
     }
 
+    for i = 1, arrayRows do
+        arrayTbl['data'][i] = {}
+        for j = 1, arrayCols do
+            arrayTbl['data'][i][j] = ""
+        end
+    end
+
     local tblIdx = MMCompat.findArrayTableIdx(arrayTbl)
     if not tblIdx then
         table.insert(MMCompat.save.arrays, arrayTbl)
@@ -2769,8 +3091,6 @@ function MMCompat.doAssign(str)
         MMCompat.error("Unable to parse array bounds from '"..str.."'")
         return
     end
-
-    MMCompat.debug("bounds: " .. arrayBounds)
 
     local foundValue = false
     local arrayValue = ""
@@ -2867,7 +3187,7 @@ function MMCompat.doUnArray(str)
 
     local arrayIdx = MMCompat.findArrayTableIdx(arrayTbl)
     if arrayIdx then
-        table.remove(MMCompat.save.arrays(arrayIdx))
+        table.remove(MMCompat.save.arrays, arrayIdx)
         MMCompat.push_undo(arrayTbl, "array")
         MMCompat.saveData()
     end
@@ -2915,9 +3235,23 @@ function MMCompat.doRead(str)
 
     MMCompat.disableLocalEcho()
 
+    MMCompat.readAbort = false
+    MMCompat.scriptLineNum = 1
     -- Read file line by line
-    for line in file:lines() do
-        expandAlias(line)
+    for scriptLine in file:lines() do
+        -- find any mudlet command separators and replace with a single semicolon
+        scriptLine = scriptLine:gsub(getCommandSeparator(), ';')
+        expandAlias(scriptLine)
+        if MMCompat.readAbort then
+            printDebug("Script read aborted", true)
+            break
+        end
+        MMCompat.scriptLineNum = MMCompat.scriptLineNum + 1
+    end
+
+    if MMCompat.readAbort then
+        MMCompat.error("Read aborted on script line " .. MMCompat.scriptLineNum)
+        MMCompat.readAbort = false
     end
 
     MMCompat.restoreLocalEcho()
@@ -3049,7 +3383,8 @@ text "Some text..."
 For more information please see the dll's help file.
 ]],
     pattern = [[^/calldll (.*)$]],
-    func = [[MMCompat.doCallDll(matches[2])]]
+    func = [[MMCompat.doCallDll(matches[2])]],
+    convert = function(tbl) return MMCompat.convertCallDll(tbl) end
 })
 
 function MMCompat.doCallDll(str)
@@ -3103,9 +3438,64 @@ function MMCompat.doCallDll(str)
                 MMCompat.saveData()
             end
         end
-        
+
     end
 
+end
+
+function MMCompat.convertCallDll(scriptTbl)
+
+    local foundDllName, dllName = scriptTbl:findStatement()
+
+    if not foundDllName then
+      MMCompat.error("Error parsing DLL name")
+      return false, false
+    end
+
+    local foundFuncName, funcName = scriptTbl:findStatement()
+
+    if not foundFuncName then
+      MMCompat.error("Error parsing DLL function")
+      return false, false
+    end
+
+    local foundParams, dllParams = scriptTbl:findStatement()
+
+    if not foundParams then
+      MMCompat.error("Error parsing DLL parameters")
+      return false, false
+    end
+
+    dllName = string.lower(dllName)
+    funcName = string.lower(funcName)
+
+    if dllName == "math.dll" then
+        scriptTbl:insertLua(string.format("MMCompat.doMathDll(\"%s\", \"%s\")",
+            funcName, dllParams))
+    end
+
+    -- we probably need to add the variable registration/saving at some point
+    --[[
+    local saveDataTbl = nil
+    local saveType = ""
+    if dllName == "math.dll" then
+        saveDataTbl = MMCompat.doMathDll(funcName, dllParams)
+        saveType = "var"
+    end
+
+    if saveDataTbl then
+        if saveType == "var" then
+            local varIdx = MMCompat.findVariableTableIdx(saveDataTbl)
+            if not varIdx then
+                table.insert(MMCompat.save.variables, saveDataTbl)
+                MMCompat.saveData()
+            end
+        end
+
+    end
+    --]]
+
+    return true, false
 end
 
 
@@ -3150,7 +3540,7 @@ function MMCompat.doDisableGroup(str)
     -- find all actions with that group
     for k, v in pairs(MMCompat.save.actions) do
         if string.lower(v.group) == groupName then
-            if exists(v.name, "trigger") ~= 0 then
+            if exists(v.pattern, "trigger") ~= 0 then
                 disableAction(v.name)
             else
                 MMCompat.warning(string.format("Could not locate action '%s' in group '%s' to disable",
@@ -3214,7 +3604,7 @@ function MMCompat.doEnableGroup(str)
     -- find all actions with that group
     for k, v in pairs(MMCompat.save.actions) do
         if string.lower(v.group) == groupName then
-            if exists(v.name, "trigger") ~= 0 then
+            if exists(v.pattern, "trigger") ~= 0 then
                 enableAction(v.name)
             else
                 MMCompat.warning(string.format("Could not locate action '%s' in group '%s' to enable",
@@ -3252,6 +3642,64 @@ alias or timer, so in effect this just calls <link: disablegroup>disablegroup</l
     func = [[MMCompat.doKillGroup(matches[2])]]
 })
 function MMCompat.doKillGroup(str)
-    MMCompat.doDisableGroup(str)
+    local strText = str
+    local foundGroup = false
+    local groupName = ""
+
+    foundGroup, groupName, strText = MMCompat.findStatement(strText)
+
+    if not foundGroup then
+        MMCompat.error("Unable to parse group name from '"..str.."'")
+        return
+    end
+
+    groupName = string.lower(groupName)
+
+    -- find all aliases with that group
+    for k, v in pairs(MMCompat.save.aliases) do
+        if string.lower(v.group) == groupName then
+
+            table.remove(MMCompat.save.aliases, k)
+
+            if exists(v.name, "alias") ~= 0 then
+                disableAlias(v.name)
+            else
+                MMCompat.warning(string.format("Could not locate alias '%s' in Mudlet group '%s' to disable",
+                    v.name, groupName))
+            end
+        end
+    end
+
+    -- find all actions with that group
+    for k, v in pairs(MMCompat.save.actions) do
+        if string.lower(v.group) == groupName then
+
+            table.remove(MMCompat.save.actions, k)
+
+            if exists(v.pattern, "trigger") ~= 0 then
+                disableAction(v.name)
+            else
+                MMCompat.warning(string.format("Could not locate action '%s' in Mudlet group '%s' to disable",
+                    v.name, groupName))
+            end
+        end
+    end
+
+    -- find all events with that group
+    for k, v in pairs(MMCompat.save.events) do
+        if string.lower(v.group) == groupName then
+
+            table.remove(MMCompat.save.events, k)
+
+            if exists(v.name, "timer") ~= 0 then
+                disableTimer(v.name)
+            else
+                MMCompat.warning(string.format("Could not locate timer '%s' in Mudlet group '%s' to disable",
+                    v.name, groupName))
+            end
+        end
+    end
+
+    MMCompat.saveData()
 end
 

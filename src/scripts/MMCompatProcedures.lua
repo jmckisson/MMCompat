@@ -350,6 +350,20 @@ row 2, column 4.
 See /assign for assigning values and /array for defining arrays
 ]])
 function MMCompat.procGetArray(name, row, col)
+
+    row = tonumber(row)
+    col = tonumber(col)
+
+    if not row then
+        printDebug("Array " .. name .. " row nil or not a number", true)
+        return ""
+    end
+
+    if not col then
+        printDebug("Array " .. name .. " col nil or not a number", true)
+        return ""
+    end
+
     -- try to find array in arrays savelist
     local arrayTbl = MMCompat.findArray(name, row, col)
 
@@ -357,6 +371,30 @@ function MMCompat.procGetArray(name, row, col)
         MMCompat.warning("Array not found: " .. name)
         return 0
     end
+
+    if not arrayTbl['data'] then
+        MMCompat.warning(string.format("array %s has no data", name))
+        arrayTbl['data'] = {}
+    end
+    
+    if not arrayTbl['data'][row] then
+        MMCompat.warning(string.format("array %s has no row %d max %d",
+            name, row, arrayTbl.bounds.rows or -1))
+
+        arrayTbl['data'][row] = {}
+        
+        --return
+    end
+
+    if not arrayTbl['data'][row][col] then
+        MMCompat.warning(string.format("array %s[%d] has no col %d max %d",
+            name, row, col, arrayTbl.bounds.cols or -1))
+
+        arrayTbl['data'][row][col] = ""
+
+        --return
+    end
+
 
     return arrayTbl['data'][row][col]
 end
@@ -372,6 +410,7 @@ GetArrayRows returns the max number of rows dimensioned in an array.
    * array number - The number of the array which you want the row dimension.
 ]])
 function MMCompat.procGetArrayRows(arrayName)
+    MMCompat.debug(string.format("@GetArrayRows(%s)", arrayName))
     arrayName = string.lower(arrayName)
     local arrayTbl = nil
     for k, v in pairs(MMCompat.save.arrays) do
@@ -599,6 +638,14 @@ Format: @IsNumber(text)
 
 Returns 1 if the text passed in is all numbers. Otherwise it returns 0.
 ]])
+function MMCompat.procIsNumber(val)
+    local num = tonumber(val)
+    if num then
+        return 1
+    end
+
+    return 0
+end
 
 
 MMCompat.add_help('@Left', [[
@@ -668,9 +715,12 @@ function MMCompat.procMath(strMath)
     local isInteger = not strMath:find("%.")
     local strResult
 
-    MMCompat.debug("strMath: "..strMath)
+    MMCompat.debug("procMath:: strMath: "..strMath)
 
     local processedParams, anyMatches = MMCompat.referenceVariables(strMath, MMGlobals)
+
+    -- convert any empty strings into 0's
+    processedParams = processedParams:gsub("''", 0)
 
     MMCompat.debug("processedParams: "..processedParams)
 
@@ -740,6 +790,26 @@ would be returned.
 @Mid(Arithon,2,4)
 Would return the string "itho".
 ]])
+function MMCompat.procMid(str, start, n)
+    MMCompat.debug("procMid:\n")
+    if MMCompat.isDebug then
+        display({
+            str = str,
+            start = start,
+            n = n
+        })
+    end
+
+    if not str or str == "" then
+        return ""
+    end
+
+    local result = string.sub(str, start, start + n - 1)
+
+    MMCompat.debug("procMid result: '".. result.."'")
+
+    return result
+end
 
 
 MMCompat.add_help('@Minute', [[
@@ -1071,7 +1141,21 @@ Examples:
 This would return 2.
 ]])
 function MMCompat.procStrStr(str, search)
-    return string.find(str, search)
+    MMCompat.debug(string.format("procStrStr str: '%s' search: '%s'",
+        str, search))
+
+    if not str or str == "" then
+        MMCompat.warning("procStrStr input string is nil or empty")
+        return 0
+    end
+
+    local idx = string.find(str, search)
+    if not idx then
+        MMCompat.debug("procStrStr search string not found")
+        return 0
+    end
+
+    return idx
 end
 
 
@@ -1129,12 +1213,13 @@ first character that matches.
 ]])
 function MMCompat.procTextColor(str)
     if not MMCompat.actionMatch then
-        return ""
+        MMCompat.error("@TextColor returning, no actionMatch")
+        return 7
     end
 
     local idx = string.find(MMCompat.actionMatch, str)
     if not idx then
-        return ""
+        return 7
     end
 
     if selectString(str, 1) > -1 then
@@ -1147,13 +1232,20 @@ function MMCompat.procTextColor(str)
         if not colorName then
             MMCompat.warning(string.format("Could not find color name for RGB values (%d, %d, %d)",
                 r, g, b))
-            return ""
+            return 7
+        end
+
+        local number = colorName:match("%d+$")
+        if number then
+            return number
+        else
+            return 7
         end
 
         return colorName
     end
 
-    return ""
+    return 7
 end
 
 
@@ -1280,12 +1372,18 @@ as if it were a variable.
 function MMCompat.procVar(varName)
     if not varName or varName == "" then
         MMCompat.warning("Variable name is empty")
-        return false
+        return ""
     end
 
     if not MMGlobals[varName] then
-        MMCompat.warning("No variable by that name")
-        return false
+        MMCompat.warning("No variable by that name '"..varName.."'")
+        local varTbl = {
+            name = varName,
+            group = ""
+        }
+
+        table.insert(MMCompat.save.variables, varTbl)
+        MMGlobals[varName] = ""
     end
 
     return MMGlobals[varName]
@@ -1314,14 +1412,27 @@ Typing "test This is a test" would pull the second word out of the string
 passed to the alias and produce: "say is"
 ]])
 function MMCompat.procWord(str, n)
+    if not str or str == "" then
+        MMCompat.error("procWord str nil or empty")
+        return ""
+    end
+
+    local wordNum = tonumber(n)
+    if not wordNum then
+        MMCompat.error("procWord: num must be a number, got string instead: "..n)
+        return
+    end
+
+    MMCompat.debug(string.format("@Word(%s%d)", str, wordNum))
+
     local count = 0
     for word in str:gmatch("%S+") do
         count = count + 1
-        if count == n then
+        if count == wordNum then
             return word
         end
     end
-    return ""
+    return "''"
 end
 
 
@@ -1370,8 +1481,11 @@ Returns the number of words in the text passed in.
 ]])
 function MMCompat.procWordCount(str)
     if not str or str == "" then
+        MMCompat.error("procWoredCount: str nil or empty")
         return 0
     end
+
+    MMCompat.debug(string.format("@WordCount(%s)", str))
 
     local count = 0
 

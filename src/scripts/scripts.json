@@ -15,7 +15,12 @@
               "isFolder": "no"
        },
        {
-              "name": "MMMathDll.lua",
+              "name": "MMMathDll",
+              "isActive": "yes",
+              "isFolder": "no"
+       },
+       {
+              "name": "MMScript",
               "isActive": "yes",
               "isFolder": "no"
        },

@@ -17,6 +17,7 @@ MMCompat = MMCompat or {
   helpEntries = 1,
   isLocalEcho = getConfig("showSentText"),
   wasLocalEcho = getConfig("showSentText"),
+  readAbort = false,
   save = {
     actions = {},
     aliases = {},
@@ -30,6 +31,7 @@ MMCompat = MMCompat or {
     variables = {},
     undoStack = {},
   },
+  debugStack = {},
   ansiBold = "\27[1m",
   ansiReset = "\27[0m",
   ansiReverse = "\27[7m",
@@ -59,7 +61,10 @@ MMCompat = MMCompat or {
     [13] = "\27[1m\27[35m", -- bold magenta
     [14] = "\27[1m\27[33m", -- bold yellow
     [15] = "\27[1m\27[37m", -- bold white
-  }
+  },
+  mmScriptPos = 0,
+  mmScriptLen = 0,
+  mmScript = ""
 }
 
 MMGlobals = MMGlobals or {}
@@ -126,11 +131,24 @@ local function createAlignedColumnLinks(commands, columns, columnWidth, spacer)
 end
 
 
+function MMCompat.pushDebug(funcStr, lineNum)
+    --MMCompat.debug("pushDebug " .. debug.getinfo(3).name)
+    table.insert(MMCompat.debugStack, string.format("%s line %d", funcStr, lineNum))
+end
+
+
+function MMCompat.popDebug()
+    local dbgStr = MMCompat.debugStack[#MMCompat.debugStack]
+    table.remove(MMCompat.debugStack, #MMCompat.debugStack)
+    return dbgStr
+end
+
 
 function MMCompat.debug(msg)
   if MMCompat.isDebug then
-    echo("\n")
-    cecho(string.format("<white>[<indian_red>MMCompat<orange>Debug<white>] %s", msg))
+    --tempTimer(0, function()
+      cecho(string.format("\n<white>[<indian_red>MMCompat<orange>Debug<white>] %s", msg))
+    --end)
   end
 end
 
@@ -141,12 +159,32 @@ end
 
 
 function MMCompat.error(msg)
-  cecho(string.format("\n<white>[<indian_red>MMCompat <red>Error<white>] %s", msg))
+  --tempTimer(0, function ()
+    local lineStr = ""
+    if MMCompat.isLoading then
+      lineStr = string.format(" <orange>Line %d", MMCompat.scriptLineNum)
+    end
+    local errStr = string.format("\n<white>[<indian_red>MMCompat <red>Error%s<white>] %s", lineStr, msg)
+    cecho(errStr)
+
+    for k, v in pairs(MMCompat.debugStack) do
+        echo(v.."\n")
+    end
+
+    MMCompat.readAbort = true
+  --end)
 end
 
 
 function MMCompat.warning(msg)
-  cecho(string.format("\n<white>[<indian_red>MMCompat <yellow>Warning<white>] %s", msg))
+  --tempTimer(0, function()
+    local lineStr = ""
+    if MMCompat.isLoading then
+      lineStr = string.format(" <orange>Line %d", MMCompat.scriptLineNum)
+    end
+    local warnStr = string.format("\n<white>[<indian_red>MMCompat <yellow>Warning%s<white>] %s", lineStr, msg)
+    cecho(warnStr)
+  --end )
 end
 
 
@@ -199,16 +237,34 @@ end
 
 
 function MMCompat.add_command(cmd, cmdTbl)
-  --cmdTable has help, pattern, func
-  local funcTbl = {
-    name = cmd,
-    pattern = cmdTbl.pattern,
-    cmd = cmdTbl.func
-  }
 
-  table.insert(MMCompat.functions, funcTbl)
+    if type(cmd) == "table" then
+        for k, v in pairs(cmd) do
 
-  MMCompat.add_help(cmd, cmdTbl.help)
+            table.insert(MMCompat.functions, {
+                name = v,
+                pattern = cmdTbl.pattern,
+                cmd = cmdTbl.func,
+                convert = cmdTbl.convert
+            })
+
+            MMCompat.add_help(cmd, cmdTbl.help)
+
+        end
+    else
+        --cmdTable has help, pattern, func
+        local funcTbl = {
+            name = cmd,
+            pattern = cmdTbl.pattern,
+            cmd = cmdTbl.func,
+            convert = cmdTbl.convert
+        }
+
+        table.insert(MMCompat.functions, funcTbl)
+
+        MMCompat.add_help(cmd, cmdTbl.help)
+    end
+
 end
 
 
@@ -476,6 +532,10 @@ end
 
 
 function MMCompat.findVariableTableIdx(tbl)
+  MMCompat.save.variabes = MMCompat.save.variables or {}
+  if not MMCompat.save.variables then
+    return nil
+  end
   for k, v in ipairs(MMCompat.save.variables) do
     -- Check if both 'name' and 'group' match the target table
     if v.name == tbl.name and v.group == tbl.group then
@@ -527,40 +587,43 @@ end
 
 -- function to find an alias in MMCompat.save.aliases by name or id
 function MMCompat.findAliasByNameOrId(name)
-  local tbl = nil
-  name = string.lower(name)
+    local tbl = nil
+    name = string.lower(name)
 
-  local idx = nil
-  local num = tonumber(name)
-  if num then
-      for k, v in pairs(MMCompat.save.aliases) do
-          if tonumber(k) == num then
-              tbl = v
-              idx = k
-              break
-          end
-      end
+    local idx = nil
+    local num = tonumber(name)
+    if num then
+        for k, v in pairs(MMCompat.save.aliases) do
+            if tonumber(k) == num then
+                tbl = v
+                idx = k
+                break
+            end
+        end
 
-      if not tbl then
-          MMCompat.warning("Unable to find alias with id ".. num)
-          return
-      end
-  else
-      for k, v in pairs(MMCompat.save.aliases) do
-          if string.lower(v.pattern) == name then
-              tbl = v
-              idx = k
-              break
-          end
-      end
+        if not tbl then
+            MMCompat.warning("Unable to find alias with id ".. num)
+            return
+        end
+    else
+        for k, v in pairs(MMCompat.save.aliases) do
+            local nameLower = string.lower(v.pattern)
+            local nameStr = nameLower:match("%w+")
 
-      if not tbl then
-          MMCompat.warning("Unable to find alias with pattern '".. name.."'")
-          return
-      end
-  end
+            if nameLower == name or (nameStr and (name == nameStr)) then
+                tbl = v
+                idx = k
+                break
+            end
+        end
 
-  return tbl, idx
+        if not tbl then
+            MMCompat.warning("Unable to find alias with pattern '".. name.."'")
+            return
+        end
+    end
+
+    return tbl, idx
 end
 
 
@@ -568,6 +631,7 @@ end
 function MMCompat.findListByNameOrId(listName)
   local listTbl = nil
   local idx = nil
+  listName = string.lower(listName)
   local listNum = tonumber(listName)
   if listNum then
       for k, v in pairs(MMCompat.save.lists) do
@@ -598,6 +662,44 @@ function MMCompat.findListByNameOrId(listName)
   end
 
   return listTbl, idx
+end
+
+
+-- function to find a variable in MMCompat.save.variables by name or id
+function MMCompat.findVariableByNameOrId(name)
+  local tbl = nil
+  local idx = nil
+  local varName = string.lower(name)
+  local varNum = tonumber(name)
+  if varNum then
+      for k, v in pairs(MMCompat.save.variables) do
+          if tonumber(k) == varNum then
+              tbl = v
+              idx = k
+              break
+          end
+      end
+
+      if not tbl then
+          MMCompat.warning("Unable to find variable with id ".. varNum)
+          return
+      end
+  else
+      for k, v in pairs(MMCompat.save.variables) do
+          if string.lower(v.name) == varName then
+              tbl = v
+              idx = k
+              break
+          end
+      end
+
+      if not tbl then
+          MMCompat.warning("Unable to find variable with name '".. varName.."'")
+          return
+      end
+  end
+
+  return tbl, idx
 end
 
 
@@ -834,20 +936,34 @@ function MMCompat.referenceVariables(str, globals_table)
   -- Find all $variables and replace them in one pass
   for var_name in string.gmatch(str, "%$[%w_]+") do
     local key = var_name:sub(2)  -- Remove the $ symbol
-    local valueStr = globals_table[key] or var_name  -- Lookup the value in globals_table or keep the original
+    local keyNum = tonumber(key)
+    if keyNum then
+      key = "capture"..key
+    end
+
+    if not globals_table[key] then
+      globals_table[key] = ""
+    end
+
+    local varTbl, idx = MMCompat.findVariableByNameOrId(key)
+    if not varTbl then
+        table.insert(MMCompat.save.variables, varTbl)
+        MMCompat.saveData()
+    end
+
+    local valueStr = globals_table[key]
 
     str = string.gsub(str, var_name, valueStr)
 
     anyMatch = true
 
+    MMCompat.debug("referenceVariables:")
     if MMCompat.isDebug then
-      echo("var_name: " .. var_name .. "\n")
+      echo("\nvar_name: " .. var_name .. "\n")
       echo("key: " .. key .. "\n")
       echo("replaced: " .. str .. "\n")
     end
   end
-
-  --local processedStr = MMCompat.replaceProcedureCalls(str)
 
   return str, anyMatch
 end
@@ -858,6 +974,7 @@ end
 function MMCompat.replaceVariables(str, encapsulate)
 
   local anyMatch = false
+  local matchTbl = {}
 
   -- Find all $variables and replace them in one pass
   for var_name in string.gmatch(str, "%$[%w_]+") do
@@ -875,6 +992,8 @@ function MMCompat.replaceVariables(str, encapsulate)
       valueStr = "MMGlobals['"..key.."']"
     end
 
+    table.insert(matchTbl, valueStr)
+
     str = string.gsub(str, var_name, valueStr)
 
     anyMatch = true
@@ -886,12 +1005,27 @@ function MMCompat.replaceVariables(str, encapsulate)
     end
 
     MMGlobals[key] = MMGlobals[key] or ""
+
+    local varTbl, idx = MMCompat.findVariableByNameOrId(key)
+    if not varTbl then
+      local varTbl = {
+        name = key,
+        group = ""
+      }
+      table.insert(MMCompat.save.variables, varTbl)
+      MMCompat.saveData()
+    end
   end
 
   -- Process any procedure calls in the statement
   --local processedStr = MMCompat.replaceProcedureCalls(str)
 
-  return str, anyMatch
+  if MMCompat.isDebug then
+    MMCompat.debug("replaceVariables matchTbl:\n")
+    display(matchTbl)
+  end
+
+  return str, anyMatch, matchTbl
 end
 
 -- Template code to assign the matches global to entries in MMGlobals
@@ -925,7 +1059,8 @@ function MMCompat.templateAssignGlobalMatches()
   end
 end
 
-function MMCompat.parseCommands(cmds, includeMatchExpansion, reference)
+--[==[
+function MMCompat.parseCommands2(cmds, includeMatchExpansion, reference)
   -- Split commands by semicolon
   cmds = string.split(cmds, "%s*;%s*")
 
@@ -942,6 +1077,7 @@ function MMCompat.parseCommands(cmds, includeMatchExpansion, reference)
 
       local cmd = v
   
+      --[=[
       -- Replace variables in the command
       local expandedCmd = ""
       if not reference then
@@ -950,8 +1086,15 @@ function MMCompat.parseCommands(cmds, includeMatchExpansion, reference)
           expandedCmd, anyMatchReplacements = MMCompat.referenceVariables(cmd, MMGlobals)
       end
 
+      local expandAliasCmd = [[expandAlias("]]..expandedCmd..[[")\n]]
+      ]=]
+
+      local expandAliasCmd = [=[expandAlias([[]=]..cmd..[=[]])]=] .. "\n"
+
+      MMCompat.debug("expandAliasCmd: '"..expandAliasCmd.."'")
+
       -- Call expandAlias for each expanded command
-      expandedStr = expandedStr .. "expandAlias(\""..expandedCmd.."\")\n"
+      expandedStr = expandedStr .. expandAliasCmd
   end
 
   -- Add code that puts all matches into MMGlobals, if necessary
@@ -961,9 +1104,90 @@ function MMCompat.parseCommands(cmds, includeMatchExpansion, reference)
       matchStr = matchStr .. "\n"
   end
 
-  matchStr = matchStr .. "MMCompat.disableLocalEcho()"
+  matchStr = matchStr .. "MMCompat.disableLocalEcho()\n"
 
   return matchStr .. expandedStr .. "\nMMCompat.restoreLocalEcho()"
+end
+]==]
+
+function MMCompat.parseCommands(cmds, includeMatchExpansion)
+
+  -- Split commands by semicolon
+  --cmds = string.split(cmds, "%s*;%s*")
+
+  if MMCompat.isDebug then
+      display(cmds)
+  end
+
+  local expandedStr = [=[expandAlias([[]=]
+  local anyMatchReplacements = false
+  local numCmds = 0
+
+  expandedStr = expandedStr .. cmds
+
+  -- Loop over all commands
+  --[[
+  for k, v in ipairs(cmds) do
+      MMCompat.debug(string.format('Processing command %s', v))
+
+      local cmd = v
+
+      MMCompat.debug("expandAliasCmd: '"..cmd.."'")
+
+      if numCmds > 0 then
+        expandedStr = expandedStr .. ";;"
+      end
+
+      expandedStr = expandedStr .. cmd
+      numCmds = numCmds + 1
+  end
+  --]]
+
+  expandedStr = expandedStr .. [=[]])]=].."\n"
+
+  -- Add code that puts all matches into MMGlobals, if necessary
+  local matchStr = ""
+  if includeMatchExpansion then
+      matchStr = [[MMCompat.templateAssignGlobalMatches()]]
+      matchStr = matchStr .. "\n"
+  end
+
+  matchStr = matchStr .. "MMCompat.disableLocalEcho()\n"
+
+  return matchStr .. expandedStr .. "\nMMCompat.restoreLocalEcho()"
+end
+
+
+function MMCompat.escapeQuotesInsideQuotes(str)
+  local result = {}
+  local insideQuotes = false
+  local i = 1
+  
+  while i <= #str do
+      local char = str:sub(i, i)
+
+      if char == '"' then
+          -- Check if this is an escaped quote
+          local prevChar = str:sub(i - 1, i - 1)
+          if prevChar ~= "\\" then
+              -- Toggle insideQuotes when encountering an unescaped double quote
+              insideQuotes = not insideQuotes
+              table.insert(result, char)  -- Add the double quote as is
+          else
+              table.insert(result, char)  -- Already escaped quote, add as is
+          end
+      elseif char == '"' and insideQuotes then
+          -- If we're inside quotes and encounter a double quote, escape it
+          table.insert(result, '\\"')
+      else
+          -- Just add the character to the result if no special case applies
+          table.insert(result, char)
+      end
+
+      i = i + 1
+  end
+
+  return table.concat(result)
 end
 
 
@@ -997,41 +1221,43 @@ local function parseArgument(arg)
   return arg
 end
 
+--[[
+local function processProcCall2(procedure_name, arguments)
+  MMCompat.debug(string.format("processProcCall: %s args: %s",
+                procedure_name, arguments))
+
+    -- Find the function by procedure name
+    local procedure = findProcedure(procedure_name)
+    if procedure then
+        -- Split arguments by comma and trim spaces
+        local args = {}
+        for arg in arguments:gmatch("[^,]+") do
+          MMCompat.debug("parseArgument("..arg..")")
+          local strFunc = parseArgument(arg)
+          MMCompat.debug("processProcCall strFunc: " .. strFunc)
+          table.insert(args, strFunc)
+        end
+        -- Call the procedure with the parsed arguments
+        local result = procedure(unpack(args))
+
+        return tostring(result)
+    else
+        MMCompat.debug("procedure not found")
+        -- If the procedure is not found, return the original text
+        return "@" .. procedure_name .. "(" .. arguments .. ")"
+    end
+end
+]]
 
 -- Function to evaluate and replace procedure calls
-function MMCompat.replaceProcedureCalls(text)
-  --MMCompat.debug("replaceProcedureCalls: " .. text)
+--[=[
+function MMCompat.replaceProcedureCalls2(text)
+  MMCompat.debug("replaceProcedureCalls: '" .. text.."'")
 
   -- Pattern to find calls like @ProcedureName(arg1, arg2, ...)
-  local pattern = "@(%w+)%((.+)%)"
+  local pattern = "@(%w+)%((.-)%)"
 
   -- Function to process each match
-  local function processProcCall2(procedure_name, arguments)
-    MMCompat.debug(string.format("processProcCall: %s args: %s",
-                  procedure_name, arguments))
-
-      -- Find the function by procedure name
-      local procedure = findProcedure(procedure_name)
-      if procedure then
-          -- Split arguments by comma and trim spaces
-          local args = {}
-          for arg in arguments:gmatch("[^,]+") do
-            MMCompat.debug("parseArgument("..arg..")")
-            local strFunc = parseArgument(arg)
-            MMCompat.debug("processProcCall strFunc: " .. strFunc)
-            table.insert(args, strFunc)
-          end
-          -- Call the procedure with the parsed arguments
-          local result = procedure(unpack(args))
-
-          return tostring(result)
-      else
-          MMCompat.debug("procedure not found")
-          -- If the procedure is not found, return the original text
-          return "@" .. procedure_name .. "(" .. arguments .. ")"
-      end
-  end
-
   local function processProcCall(procedure_name, arguments)
     MMCompat.debug(string.format("processProcCall: %s args: '%s'", procedure_name, arguments))
 
@@ -1052,7 +1278,8 @@ function MMCompat.replaceProcedureCalls(text)
           elseif char == "\\" then
             in_escape = true
           elseif char == "," then
-            table.insert(args, current_arg:match("^%s*(.-)%s*$")) -- trim spaces
+            --table.insert(args, current_arg:match("^%s*(.-)%s*$")) -- trim spaces
+            table.insert(args, current_arg)
             current_arg = ""
           else
             current_arg = current_arg .. char
@@ -1061,7 +1288,8 @@ function MMCompat.replaceProcedureCalls(text)
 
         -- Add the final argument
         if current_arg ~= "" then
-          table.insert(args, current_arg:match("^%s*(.-)%s*$")) -- trim spaces
+          --table.insert(args, current_arg:match("^%s*(.-)%s*$")) -- trim spaces
+          table.insert(args, current_arg)
         end
 
         -- Call the procedure with the parsed arguments
@@ -1078,6 +1306,547 @@ function MMCompat.replaceProcedureCalls(text)
   -- Replace all matches in the input text
   return text:gsub(pattern, processProcCall)
 end
+]=]
+
+
+-- Function to convert table of arguments to a string for debugging
+local function argsToString(args)
+  -- Convert each argument to a string
+  local str_args = {}
+  for i, v in ipairs(args) do
+      table.insert(str_args, tostring(v))
+  end
+  return table.concat(str_args, ", ")
+end
+
+
+-- Helper function to extract arguments, including nested ones
+local function extractArguments2(arguments)
+  local args = {}
+  local current_arg = ""
+  local parens_depth = 0
+  local in_escape = false
+
+  for i = 1, #arguments do
+      local char = arguments:sub(i, i)
+
+      if in_escape then
+          current_arg = current_arg .. char
+          in_escape = false
+      elseif char == "\\" then
+          in_escape = true
+      elseif char == "(" then
+          current_arg = current_arg .. char
+          parens_depth = parens_depth + 1
+      elseif char == ")" then
+          if parens_depth > 0 then
+              current_arg = current_arg .. char
+              parens_depth = parens_depth - 1
+          else
+              -- We're done, close the argument parsing
+          end
+      elseif char == "," and parens_depth == 0 then
+          table.insert(args, current_arg)
+          current_arg = ""
+      else
+          current_arg = current_arg .. char
+      end
+  end
+
+  -- Add the final argument
+  if current_arg ~= "" then
+      table.insert(args, current_arg)
+  end
+
+  return args
+end
+
+
+-- Function to evaluate and replace procedure calls
+function MMCompat.replaceProcedureCalls2(text)
+  MMCompat.debug("replaceProcedureCalls: '" .. text .. "'")
+
+  -- Pattern to find calls like @ProcedureName(arg1, arg2, ...)
+  -- This captures the procedure name and the entire argument list inside parentheses
+  local pattern = "@(%w+)%((.*)%)"
+
+  -- Function to process each match
+  local function processProcCall(procedure_name, arguments)
+      MMCompat.debug(string.format("processProcCall: %s args: '%s'", procedure_name, arguments or ""))
+
+      -- If no arguments are provided, return the procedure call unchanged
+      if not arguments then
+          MMCompat.debug("No arguments found for procedure call.")
+          return "@" .. procedure_name .. "()"
+      end
+
+      -- Find the function by procedure name
+      local procedure = findProcedure(procedure_name)
+      if procedure then
+          -- Process and extract arguments, considering nested calls
+          local args = extractArguments(arguments)
+
+          for k, v in ipairs(args) do
+            MMCompat.debug(string.format("replacing procs in k: '%s', v: '%s'", k, v))
+            local argOrig = args[k]
+            local nestedResult = MMCompat.replaceProcedureCalls(v)
+            MMCompat.debug(string.format("replaced %s with %s", argOrig, nestedResult))
+            args[k] = nestedResult
+          end
+
+          if MMCompat.isDebug then
+            echo("\npacked args:\n")
+            display(args)
+          end
+
+          local argsStr = argsToString(args)
+
+          -- Call the procedure with the parsed arguments
+          MMCompat.debug(string.format("processProcCall: calling: @%s(%s)...\n",
+            procedure_name, argsStr))
+
+          local result = procedure(unpack(args))
+
+          local resultStr = tostring(result)
+          MMCompat.debug(string.format("processProcCall: @%s(%s) result = %s",
+            procedure_name, argsStr, resultStr))
+
+          return resultStr
+      else
+          MMCompat.debug(string.format("processProcCall: procedure @%s not found", procedure_name))
+          -- If the procedure is not found, return the original text
+          return "@" .. procedure_name .. "(" .. arguments .. ")"
+      end
+  end
+
+  -- Replace all matches in the text
+  text = text:gsub(pattern, function(procedure_name, arguments)
+      local procResult =  processProcCall(procedure_name, arguments)
+
+      MMCompat.debug(string.format("replaceProcedureCalls(%s,%s) -> %s",
+        procedure_name, arguments, procResult))
+
+      return procResult
+  end)
+
+  return text
+end
+
+
+function MMCompat.replaceProcedureCalls(text)
+  MMCompat.debug("replaceProcedureCalls: '" .. text .. "'")
+
+  local i = 1
+  local length = #text
+  local result = {}
+
+  -- Helper function to extract the arguments for a procedure
+  local function extractArguments()
+    local args = {}
+    local currentArg = ""
+    local parensDepth = 1
+    local in_escape = false
+
+    while i <= length do
+        local char = text:sub(i, i)
+
+        if in_escape then
+            currentArg = currentArg .. char
+            in_escape = false
+        elseif char == "\\" then
+            in_escape = true
+        elseif char == "(" then
+            parensDepth = parensDepth + 1
+            currentArg = currentArg .. char
+        elseif char == ")" then
+            parensDepth = parensDepth - 1
+            if parensDepth == 0 then
+                if #currentArg > 0 then
+                    table.insert(args, currentArg)
+                end
+                i = i + 1 -- Move past the ')'
+                break
+            else
+                currentArg = currentArg .. char
+            end
+        elseif char == "," and parensDepth == 1 then
+            -- Comma outside of nested parentheses indicates argument separation
+            table.insert(args, currentArg)
+            currentArg = ""
+        else
+            currentArg = currentArg .. char
+        end
+
+        i = i + 1
+    end
+
+    -- Add the final argument if there is one
+    if #currentArg > 0 then
+        table.insert(args, currentArg)
+    end
+
+    return args
+  end
+
+  -- Helper function to extract the procedure name and arguments
+  local function extractProcedure()
+      local startIndex = i
+      local procName = ""
+      local args = nil
+
+      -- Read until we find the open parenthesis '(' for the procedure arguments
+      while i <= length do
+          local char = text:sub(i, i)
+          if char == "(" then
+              procName = text:sub(startIndex, i - 1)
+              i = i + 1 -- Skip the '('
+              args = extractArguments()
+              return procName, args
+          elseif char == "@" then
+              -- Nested procedure call found
+              break
+          else
+              i = i + 1
+          end
+      end
+
+      -- If no arguments were found (no parentheses), assume it's a procedure with no arguments
+      return text:sub(startIndex, i - 1), args
+  end
+
+
+  -- Main loop to parse the entire string
+  while i <= length do
+      local char = text:sub(i, i)
+
+      if char == "@" then
+          i = i + 1 -- Skip the '@'
+          local procedureName, arguments = extractProcedure()
+
+          MMCompat.debug(string.format("Found procedure: %s with args: %s", procedureName, arguments and table.concat(arguments, ", ") or "none"))
+
+          -- Find the function by procedure name
+          local procedure = findProcedure(procedureName)
+          if procedure then
+              -- Recursively process arguments for nested procedure calls
+              if arguments then
+                  for k, v in ipairs(arguments) do
+                      MMCompat.debug(string.format("replacing procs in arg %d: '%s'", k, v))
+                      local replacedArg = MMCompat.replaceProcedureCalls(v)
+                      local refArg = MMCompat.referenceVariables(replacedArg, MMGlobals)
+                      MMCompat.debug(string.format("replaced arg %d: '%s'", k, refArg))
+                      arguments[k] = refArg
+                  end
+              end
+
+              -- Call the procedure with the parsed arguments
+              local resultStr
+              if arguments then
+                  resultStr = tostring(procedure(unpack(arguments)))
+              else
+                  resultStr = tostring(procedure())
+              end
+
+              table.insert(result, resultStr)
+
+              MMCompat.debug(string.format("Procedure '%s' result: %s", procedureName, resultStr))
+          else
+              MMCompat.debug(string.format("Procedure '%s' not found, returning original text", procedureName))
+              -- If the procedure is not found, return the original call
+              if arguments then
+                  table.insert(result, "@" .. procedureName .. "(" .. table.concat(arguments, ",") .. ")")
+              else
+                  table.insert(result, "@" .. procedureName .. "()")
+              end
+          end
+      else
+          -- If it's not a procedure call, just add the character to the result
+          table.insert(result, char)
+          i = i + 1
+      end
+  end
+
+  -- Return the fully processed text
+  return table.concat(result)
+end
+
+
+function MMCompat.replaceProcedureCallsCode(text)
+  MMCompat.debug("replaceProcedureCallsCode: '" .. text .. "'")
+
+  local i = 1
+  local length = #text
+  local result = {}
+  local resultTypes = {}
+
+  -- Helper function to extract the arguments for a procedure
+  local function extractArguments()
+    local args = {}
+    local currentArg = ""
+    local parensDepth = 1
+    local in_escape = false
+
+    --MMCompat.debug("replaceProcedureCallsCode:extractArguments:: ")
+
+    while i <= length do
+        local char = text:sub(i, i)
+
+        if in_escape then
+            --MMCompat.debug(string.format("replaceProcedureCallsCode:extractArguments:: found other, parenDepth: %d, appending escaped '%s', currentArg: '%s'",
+            --        parensDepth, char, currentArg))
+            currentArg = currentArg .. char
+            in_escape = false
+        elseif char == "\\" then
+            --MMCompat.debug(string.format("replaceProcedureCallsCode:extractArguments:: found escape, parenDepth: %d, currentArg: '%s'",
+            --        parensDepth, char, currentArg))
+            in_escape = true
+        elseif char == "(" then
+            --MMCompat.debug(string.format("replaceProcedureCallsCode:extractArguments:: found '()', parenDepth: %d, currentArg: '%s'",
+            --        parensDepth, currentArg))
+            parensDepth = parensDepth + 1
+            currentArg = currentArg .. char
+        elseif char == ")" then
+            parensDepth = parensDepth - 1
+            if parensDepth == 0 then
+                if #currentArg > 0 then
+                    --MMCompat.debug("replaceProcedureCallsCode:extractArguments:: found ')', parenDepth 0, inserting: " .. currentArg)
+                    table.insert(args, currentArg)
+                    currentArg = ""
+                end
+                i = i + 1 -- Move past the ')'
+                break
+            else
+                currentArg = currentArg .. char
+            end
+        elseif char == "," and parensDepth == 1 then
+            -- Comma outside of nested parentheses indicates argument separation
+            --MMCompat.debug("replaceProcedureCallsCode:extractArguments:: found ',', parenDepth 1, inserting: " .. currentArg)
+            table.insert(args, currentArg)
+            currentArg = ""
+        else
+            --MMCompat.debug(string.format("replaceProcedureCallsCode:extractArguments:: found other, parenDepth: %d, appending '%s', currentArg: '%s'",
+            --        parensDepth, char, currentArg))
+            currentArg = currentArg .. char
+        end
+
+        i = i + 1
+    end
+
+    -- Add the final argument if there is one
+    if #currentArg > 0 then
+        table.insert(args, currentArg)
+    end
+
+    return args
+  end
+
+  -- Helper function to extract the procedure name and arguments
+  local function extractProcedure()
+      local startIndex = i
+      local procName = ""
+      local args = nil
+
+      MMCompat.debug("replaceProcedureCallsCode:extractProcedure:: length: " .. length)
+
+      -- Read until we find the open parenthesis '(' for the procedure arguments
+      while i <= length do
+          local char = text:sub(i, i)
+          if char == "(" then
+              procName = text:sub(startIndex, i - 1)
+              --MMCompat.debug("replaceProcedureCallsCode:extractProcedure procName:: " .. procName)
+              i = i + 1 -- Skip the '('
+              args = extractArguments()
+              --MMCompat.debug("replaceProcedureCallsCode:extractProcedure args:: " .. table.concat(args, ","))
+              return procName, args
+          elseif char == "@" then
+              -- Nested procedure call found
+              --MMCompat.debug("replaceProcedureCallsCode nested proc found")
+              break
+          else
+              i = i + 1
+          end
+      end
+
+      -- If no arguments were found (no parentheses), assume it's a procedure with no arguments
+      return text:sub(startIndex, i - 1), args
+  end
+
+
+    local function strip_quotes_if_at(input)
+        return input:gsub('"(.-)"', function(match)
+            if match:find("@") then
+                return match, true  -- Return without quotes if @ is found
+            else
+                return '"' .. match .. '"', false  -- Keep the string intact with quotes
+            end
+        end)
+    end
+
+    local quotePos = -1
+    local skipQuote = false
+
+    -- Main loop to parse the entire string
+    while i <= length do
+        local char = text:sub(i, i)
+
+        if char == "@" then
+            local quoteChar = text:sub(i-1, i-1)
+            i = i + 1 -- Skip the '@'
+            
+            local procedureName, arguments = extractProcedure()
+
+            MMCompat.debug(string.format("Found procedure: %s with args: %s", procedureName, arguments and table.concat(arguments, ",") or ""))
+
+            -- Find the function by procedure name
+            local procedure = findProcedure(procedureName)
+            if procedure then
+
+                --MMCompat.debug("quoteChar: " .. quoteChar)
+
+                if quoteChar == '"' then   -- -2 because we skipped the @ character
+                    MMCompat.debug("quote was previous character, previous table insert:\n")
+                    display(result, #result)
+                    table.remove(result, #result)
+                    skipQuote = true
+                end
+
+                -- Recursively process arguments for nested procedure calls
+                if arguments then
+                    for k, v in ipairs(arguments) do
+                        MMCompat.debug(string.format("replacing procs in arg %d: '%s'", k, v))
+                        --local replacedArg = MMCompat.replaceProcedureCallsCode(v)
+                        --local refArg = MMCompat.replaceVariables(replacedArg, false)
+                        --MMCompat.debug(string.format("replaced arg %d: '%s'", k, refArg))
+                        --arguments[k] = refArg
+                        local refArg, anyMatches, matchTbl = MMCompat.replaceVariables(v, false)
+
+                        local replacedArg, nPos, resultTbl = MMCompat.replaceProcedureCallsCode(refArg)
+                        refArg = MMCompat.sanitizeStringArg(resultTbl, matchTbl)
+
+                        
+
+                        MMCompat.debug(string.format("replaced arg %d: '%s'", k, refArg))
+                        arguments[k] = refArg
+
+                    end
+                end
+
+                local argsStr = table.concat(arguments or {}, ",") or ""
+
+                table.insert(result, string.format("MMCompat.proc%s(%s)", procedureName, argsStr))
+                table.insert(resultTypes, {type="proc", value=string.format("MMCompat.proc%s(%s)", procedureName, argsStr)})
+
+            else
+                MMCompat.debug(string.format("Procedure '%s' not found, returning original text", procedureName))
+                -- If the procedure is not found, return the original call
+                if arguments then
+                    table.insert(result, "@" .. procedureName .. "(" .. table.concat(arguments, ",") .. ")")
+                    table.insert(resultTypes, {type="str", value="@" .. procedureName .. "(" .. table.concat(arguments, ",") .. ")"})
+                else
+                    table.insert(result, "@" .. procedureName .. "()")
+                    table.insert(resultTypes, {type="str", value="@" .. procedureName .. "()"})
+                end
+            end
+        else
+            if char == '"' then
+                quotePos = i
+                MMCompat.debug("Found quote at pos: " .. quotePos)
+
+                if not skipQuote then
+                    -- If it's not a procedure call, just add the character to the result
+                    table.insert(result, char)
+                    table.insert(resultTypes, {type="str", value=char})
+                else
+                    skipQuote = false
+                end
+            else
+                -- If it's not a procedure call, just add the character to the result
+                table.insert(result, char)
+                table.insert(resultTypes, {type="str", value=char})
+            end
+
+            i = i + 1
+        end
+    end
+
+    -- Return the fully processed text
+    return table.concat(result), i - 1, resultTypes
+end
+
+
+function MMCompat.sanitizeStringArg(tbl, varTbl)
+    local argTbl = {}
+    local argInQuotes = {}
+
+    local prevType = nil
+    for k, v in pairs(tbl) do
+        local curType = v.type
+
+        if curType == "proc" then
+            if prevType == nil then
+                MMCompat.debug("cur proc prev nil val: " .. v.value)
+                table.insert(argTbl, v.value)
+            elseif prevType == "str" then
+                MMCompat.debug("cur proc prev str val: " .. v.value)
+                table.insert(argTbl, '"..')
+                table.insert(argTbl, v.value)
+            elseif prevType == "proc" then
+                MMCompat.debug("cur proc prev proc val: " .. v.value)
+                table.insert(argTbl, '..')
+                table.insert(argTbl, v.value)
+            end
+        elseif curType == "str" then
+            if prevType == nil then
+                MMCompat.debug("cur str prev nil val: " .. v.value)
+                table.insert(argTbl, '"')
+                table.insert(argTbl, v.value)
+                table.insert(argInQuotes, v.value)
+                -- if this is also the last char, insert a closing quote
+                if k == #tbl then
+                    MMCompat.debug("cur str prev nil, last char, inserting closing quote")
+                    table.insert(argTbl, '"')
+                end
+            elseif prevType == "proc" then
+                if k == #tbl then
+                    MMCompat.debug("Not inserting quote, end of table")
+                else
+                    MMCompat.debug("cur str prev proc val: " .. v.value)
+                    table.insert(argTbl, '.."')
+                    table.insert(argTbl, v.value)
+                end
+            else
+                table.insert(argTbl, v.value)
+                if k == #tbl then
+                    -- end of table, we need a closing quote
+                    MMCompat.debug(" cur str val: '"..v.value.."', last char, inserting closing quote")
+                    table.insert(argTbl, '"')
+                    -- check if the argument in quotes matches a variable, if so
+                    -- remove the quotes
+                    local quotedArg = table.concat(argInQuotes)
+
+                    if varTbl and #varTbl > 0 then
+                        for i, j in pairs(varTbl) do
+                            MMCompat.debug(string.format("checking '%s' vs '%s'", j, quotedArg))
+                            if j == quotedArg then
+                                -- this is dumb that ew're removing it, just rearrange above code
+                                -- to not insert it in the first place
+                                table.remove(argTbl, #argTbl)
+                                table.remove(argTbl, #argTbl - quotedArg:len())
+                                MMCompat.debug("fixed quoted arg: '"..table.concat(argTbl)..'"')
+                                break
+                            end
+                        end
+                    end
+
+                end
+            end
+        end
+        prevType = v.type
+    end
+
+    return table.concat(argTbl)
+end
+
 
 
 function MMCompat.parseCondition(cmds)
@@ -1112,7 +1881,7 @@ function MMCompat.createParentGroup(group, itemType, itemParent)
     else
       -- Group already exists, return the itemParent without creating new group
       MMCompat.debug("Group " .. itemType .. "/" .. group .." exists\n")
-      return itemParent
+      return group
     end
 
   end
@@ -1126,12 +1895,12 @@ function MMCompat.executeString(cmds)
   -- Assemble the command as a function
   local functionString = "return function() " .. cmds .. " end"
 
-  --echo("functionString: " .. functionString .. "\n")
-
   local loadedFunction = loadstring(functionString)
 
   if not loadedFunction then
-    error("Failed to load function from string")
+    --printDebug("Failed to load function from string: '" .. functionString.."'", true)
+    MMCompat.error(functionString)
+    return "<MMCompatError>"
   end
 
   -- Get function from the loaded chunk
@@ -1145,19 +1914,21 @@ end
 
 function MMCompat.findArray(name, row, col)
   local arrayTbl = nil
+  row = tonumber(row)
+  col = tonumber(col)
   for k, v in pairs(MMCompat.save.arrays) do
       if v.name == name then
          
           -- check bounds
           if row > v.bounds.rows then
               MMCompat.error(string.format("Array '%s' row index out of bounds, given %d, bounds %d",
-                  v.name, row, v.bounds.row))
+                  v.name, row, v.bounds.rows))
               return nil
           end
 
           if v.bounds.cols and col and col > v.bounds.cols then
               MMCompat.error(string.format("Array '%s' col index out of bounds, given %d, bounds %d",
-                  v.name, col, v.bounds.col))
+                  v.name, col, v.bounds.cols))
               return nil
           end
 
@@ -1192,7 +1963,7 @@ function MMCompat.listAliases()
       statusChr = '*'
     end
     cecho(string.format("<white>%03d:<reset>%s{%s} {%s} {%s}\n",
-        tonumber(k), statusChr, v.pattern, v.commands, v.group))
+        tonumber(k), statusChr, v.pattern, v.cmd, v.group))
   end
 end
 
@@ -1283,6 +2054,186 @@ function MMCompat.audit()
   end
 end
 
+-- Helper function to skip whitespace characters
+function MMCompat.skipWhitespace(tbl)
+  local i = tbl.mmScriptPos
+  while i <= tbl.mmScriptLen and tbl.mmScript:sub(i, i):match("%s") do
+    i = i + 1
+  end
+  tbl.mmScriptPos = i
+end
+
+
+-- Helper function to read everything inside braces {}
+function MMCompat.readBraces(tbl)
+  local result = {}
+  local i = tbl.mmScriptPos
+  if tbl.mmScript:sub(i, i) == "{" then
+      i = i + 1 -- skip the opening brace
+      local braceCount = 1
+      while i <= tbl.mmScriptLen and braceCount > 0 do
+          local char = tbl.mmScript:sub(i, i)
+          if char == "{" then
+              braceCount = braceCount + 1
+          elseif char == "}" then
+              braceCount = braceCount - 1
+          end
+          if braceCount > 0 then
+              table.insert(result, char)
+          end
+          i = i + 1
+      end
+  end
+  tbl.mmScriptPos = i
+  return table.concat(result)
+end
+
+function MMCompat.printScriptTableAtIndex(tbl)
+    MMCompat.debug(tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptLen))
+end
+
+
+-- Function to replace @Procedure calls without quotes
+function MMCompat.replaceProcedures(text)
+  -- Replace @ProcedureName(args) with MMCompat.procProcedureName(args), NO QUOTES
+
+  MMCompat.debug("replaceProcedures: " .. text)
+
+  local function strip_quotes_if_at(input)
+      return input:gsub('"(.-)"', function(match)
+        if match:find("@") then
+            return match  -- Return without quotes if @ is found
+        else
+            return '"' .. match .. '"'  -- Keep the string intact with quotes
+        end
+      end)
+  end
+
+  local strippedText = strip_quotes_if_at(text)
+
+  MMCompat.debug("strippedText: " .. strippedText)
+
+  return MMCompat.replaceProcedureCallsCode(strippedText)
+end
+
+
+-- Helper function to find a command that starts with a slash and goes up to a space
+-- It will execute a conversion for that command and append the converted lua code
+-- to the tbl.luaCode
+function MMCompat.findCommand(tbl)
+    local command = {}
+    local mark = tbl.mmScriptPos
+    local isCommand = false
+    if tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos) == "/" then
+        table.insert(command, tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos))
+        tbl.mmScriptPos = tbl.mmScriptPos + 1
+        while tbl.mmScriptPos <= tbl.mmScriptLen and not tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos):match("%s") do
+            table.insert(command, tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos))
+            tbl.mmScriptPos = tbl.mmScriptPos + 1
+        end
+        isCommand = true
+    end
+
+    local isProcedure = false
+    if not isCommand then
+        tbl.mmScriptPos = mark
+        if tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos) == "/" then
+            table.insert(command, tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos))
+            tbl.mmScriptPos = tbl.mmScriptPos + 1
+            while tbl.mmScriptPos <= tbl.mmScriptLen and not tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos):match("%s") do
+                table.insert(command, tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptPos))
+                tbl.mmScriptPos = tbl.mmScriptPos + 1
+            end
+            isProcedure = true
+        end
+    end
+
+    local cmdStr = table.concat(command)
+    local cmdNoSlashStr = cmdStr:sub(2, #cmdStr)
+
+    MMCompat.debug("findCommand cmdStr: " .. cmdStr)
+
+    local cmdExecuted = false
+
+    if cmdStr and cmdStr ~= "" then
+
+        for k, v in pairs(MMCompat.functions) do
+            MMCompat.debug(string.format("Checking %s vs %s", v.name, cmdNoSlashStr))
+            if v.name == cmdNoSlashStr and v.convert then
+                MMCompat.debug("executing conversion for " .. v.name)
+                local luaCode = v.convert(tbl)
+                if luaCode then
+                    table.insert(tbl.luaCode, luaCode)
+                    if MMCompat.isDebug then
+                        MMCompat.echo("after convert:\n")
+                        MMCompat.echo("luaCode\n")
+                        MMCompat.echo(luaCode .. "\n")
+                        display(tbl.luaCode)
+                    end
+                end
+                cmdExecuted = true
+                break
+            end
+        end
+
+    else
+        return "", false
+    end
+
+    tbl.mmScriptPos = mark
+
+    return cmdStr, cmdExecuted
+end
+
+
+function MMCompat.convertMMToLua(script, tbl)
+
+    if MMCompat.isDebug then
+        MMCompat.debug(string.format("convertMMToLua(%s, tbl= ", script))
+        display(tbl)
+        MMCompat.debug(")")
+    end
+
+    tbl.luaCode = {}
+    tbl.mmScriptPos = 1
+    tbl.mmScriptLen = #script
+    tbl.mmScript = script
+
+    -- Function to handle a general line (e.g. procedure calls or commands)
+    local function handleGeneralLine()
+        MMCompat.debug("handleGeneralLine: " .. tbl.mmScript:sub(tbl.mmScriptPos, tbl.mmScriptLen))
+
+        local command, executed = MMCompat.findCommand(tbl)
+        if not executed then
+            MMCompat.debug("no command executed for")
+            MMCompat.printScriptTableAtIndex(tbl)
+            MMCompat.skipWhitespace(tbl)
+            local arguments = MMCompat.readBraces(tbl)
+            -- Replace procedures in the arguments, no quotes needed
+            arguments = MMCompat.replaceProcedures(arguments)
+
+            -- Handle /commands (e.g. /showme)
+            table.insert(tbl.luaCode, command:sub(2) .. "(" .. arguments .. ")")
+        end
+
+    end
+  
+  --table.insert(tbl.luaCode, [[MMCompat.templateAssignGlobalMatches()]])
+  --table.insert(tbl.luaCode, [[local gbl = MMGlobals]])
+
+  -- Main loop to parse the script character by character
+  while tbl.mmScriptPos <= tbl.mmScriptLen do
+      MMCompat.skipWhitespace(tbl)
+      if tbl.mmScriptPos <= tbl.mmScriptLen then
+          handleGeneralLine()
+      end
+      tbl.mmScriptPos = tbl.mmScriptPos + 1
+  end
+
+  -- Return the generated Lua code as a single string
+  return table.concat(tbl.luaCode, "\n"), tbl
+end
+
 
 function MMCompat.config()
 
@@ -1319,7 +2270,7 @@ function MMCompat.config()
       {name="BackWhite",      cmd=function() return MMCompat.backColorTable[7] end},
       -- TODO
       {name="CharColor",      cmd=MMCompat.procCharColor},
-      {name="Chr",            cmd=function(val) return string.char(val) end},
+      {name="Chr",            cmd=function(val) return string.char(tonumber(val)) end},
       {name="Commma",         cmd=function(str) return MMCompat.procComma(str) end},
       {name="CommandToList",  cmd=MMCompat.procCmdToList},
       {name="ConCat",         cmd=function(a, b) return a..b end},
@@ -1348,7 +2299,7 @@ function MMCompat.config()
       {name="Hour",           cmd=function() return os.date("%H") end},
       {name="If",             cmd=function(cond) return MMCompat.procIf(cond) end},
       {name="InList",         cmd=function(name, item) return MMCompat.procInList(name, item) end},
-      {name="IsNumber",       cmd=function(val) return tonumber(val ~= nil) end},
+      {name="IsNumber",       cmd=function(val) return MMCompat.procIsNumber(val) end},
       {name="IsEmpty",        cmd=function(var) return MMCompat.procIsEmpty(var) end},
       {name="IP",             cmd=function() return "127.0.0.1" end},
       {name="Left",           cmd=function(val, n) return string.sub(val, 1, n) end},
@@ -1358,7 +2309,7 @@ function MMCompat.config()
       {name="LTrim",          cmd=function(val) return val:match("^%s*(.-)$") end},
       {name="Math",           cmd=function(str) return MMCompat.procMath(str) end},
       {name="Microsecond",    cmd=function() return MMCompat.procMicrosecond() end},
-      {name="Mid",            cmd=function(str, start, n) return string.sub(str, start, start + n - 1) end},
+      {name="Mid",            cmd=function(str, start, n) return MMCompat.procMid(str, start, n) end},
       {name="Minute",         cmd=function() return os.date("%M") end},
       {name="Month",          cmd=function() return os.date("%B") end},
       {name="NumActions",     cmd=function() return getTableLength(MMCompat.save.actions) end},
@@ -1474,7 +2425,7 @@ function MMCompat.loadData()
   MMCompat.save.gags = MMCompat.save.gags or {}
   MMCompat.save.highlights = MMCompat.save.highlights or {}
   MMCompat.save.subs = MMCompat.save.subs or {}
-  MMCompat.save.variabes = MMCompat.save.variables or {}
+  MMCompat.save.variables = MMCompat.save.variables or {}
   MMCompat.save.undoStack = MMCompat.save.undoStack or {}
 
   MMCompat.echo("Loaded MudMaster script data for <yellow>" .. charName)
